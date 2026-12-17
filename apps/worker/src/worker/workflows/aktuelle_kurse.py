@@ -13,7 +13,6 @@ calls activities and the pure functions from ``aktuelle_kurse_logic``.
 from __future__ import annotations
 
 import base64
-import os
 from datetime import timedelta
 
 import mistralai.workflows as workflows
@@ -28,11 +27,15 @@ from worker.workflows.aktuelle_kurse_logic import (
     render_report_md,
     snapshot_from_report_html,
 )
+from worker.workflows.mail_graph import (
+    graph_request,
+    graph_token,
+    required_env,
+    send_mail,
+)
 
 WORKFLOW_NAME = "aktuelle-kurse-nam-fw"
 REPORT_SUBJECT_PREFIX = "Aktuelle Kurse NAM FW"
-GRAPH_BASE = "https://graph.microsoft.com/v1.0"
-LOGIN_BASE = "https://login.microsoftonline.com"
 
 
 class DailyReportInput(BaseModel):
@@ -52,81 +55,44 @@ class DailyReportOutput(BaseModel):
     bereits_verarbeitet: bool
 
 
-def _required_env(name: str) -> str:
-    value = os.environ.get(name, "")
-    if not value:
-        raise workflows.WorkflowError(
-            f"secret_not_configured:{name}", non_retryable=True
-        )
-    return value
-
-
-async def _graph_token() -> str:
-    import httpx
-
-    tenant = _required_env("OUTLOOK_TENANT_ID")
-    client_id = _required_env("OUTLOOK_CLIENT_ID")
-    client_secret = _required_env("OUTLOOK_CLIENT_SECRET")
-    async with httpx.AsyncClient(timeout=30) as http:
-        resp = await http.post(
-            f"{LOGIN_BASE}/{tenant}/oauth2/v2.0/token",
-            data={
-                "grant_type": "client_credentials",
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "scope": "https://graph.microsoft.com/.default",
-            },
-        )
-    if resp.status_code != 200:
-        raise workflows.WorkflowError(
-            f"graph_token_failed:{resp.status_code}", non_retryable=True
-        )
-    return resp.json()["access_token"]
-
-
 @workflows.activity(
     start_to_close_timeout=timedelta(minutes=5), retry_policy_max_attempts=3
 )
 async def fetch_latest_vermogensaufstellung_pdf() -> dict:
     """Return the newest inbox message with a PDF attachment as base64."""
-    import httpx
-
-    token = await _graph_token()
-    mailbox = _required_env("REPORT_MAILBOX")
-    headers = {"Authorization": f"Bearer {token}"}
-    async with httpx.AsyncClient(timeout=60, headers=headers) as http:
-        resp = await http.get(
-            f"{GRAPH_BASE}/users/{mailbox}/messages",
-            params={
-                "$filter": "hasAttachments eq true",
-                "$orderby": "receivedDateTime desc",
-                "$top": "10",
-                "$select": "id,subject,receivedDateTime",
-            },
+    token = await graph_token()
+    mailbox = required_env("REPORT_MAILBOX")
+    resp = await graph_request(
+        "GET",
+        f"/users/{mailbox}/messages",
+        token,
+        params={
+            "$filter": "hasAttachments eq true",
+            "$orderby": "receivedDateTime desc",
+            "$top": "10",
+            "$select": "id,subject,receivedDateTime",
+        },
+    )
+    if resp.status_code != 200:
+        raise workflows.WorkflowError(f"graph_list_messages_failed:{resp.status_code}")
+    for message in resp.json().get("value", []):
+        att_resp = await graph_request(
+            "GET", f"/users/{mailbox}/messages/{message['id']}/attachments", token
         )
-        if resp.status_code != 200:
-            raise workflows.WorkflowError(
-                f"graph_list_messages_failed:{resp.status_code}"
-            )
-        messages = resp.json().get("value", [])
-        for message in messages:
-            att_resp = await http.get(
-                f"{GRAPH_BASE}/users/{mailbox}/messages/{message['id']}/attachments"
-            )
-            if att_resp.status_code != 200:
-                continue
-            for att in att_resp.json().get("value", []):
-                name = att.get("name", "")
-                if att.get("contentType") == "application/pdf" or name.lower().endswith(
-                    ".pdf"
-                ):
-                    return {
-                        "message_id": message["id"],
-                        "subject": message.get("subject", ""),
-                        "received": message.get("receivedDateTime", ""),
-                        "filename": name,
-                        "pdf_b64": att["contentBytes"],
-                    }
+        if att_resp.status_code != 200:
+            continue
+        for att in att_resp.json().get("value", []):
+            name = att.get("name", "")
+            if att.get("contentType") == "application/pdf" or name.lower().endswith(
+                ".pdf"
+            ):
+                return {
+                    "message_id": message["id"],
+                    "subject": message.get("subject", ""),
+                    "received": message.get("receivedDateTime", ""),
+                    "filename": name,
+                    "pdf_b64": att["contentBytes"],
+                }
     raise workflows.WorkflowError("keine_pdf_in_den_letzten_mails", non_retryable=True)
 
 
@@ -184,62 +150,36 @@ async def extract_holdings(pdf_b64: str, filename: str) -> HoldingsExtraction:
 )
 async def fetch_latest_snapshot() -> Snapshot | None:
     """Read the snapshot JSON embedded in the newest report email in Sent Items."""
-    import httpx
-
-    token = await _graph_token()
-    mailbox = _required_env("REPORT_MAILBOX")
-    headers = {"Authorization": f"Bearer {token}"}
-    async with httpx.AsyncClient(timeout=60, headers=headers) as http:
-        resp = await http.get(
-            f"{GRAPH_BASE}/users/{mailbox}/mailFolders/sentitems/messages",
-            params={
-                "$filter": f"contains(subject, '{REPORT_SUBJECT_PREFIX}')",
-                "$orderby": "sentDateTime desc",
-                "$top": "1",
-                "$select": "id",
-            },
-        )
-        if resp.status_code != 200:
-            raise workflows.WorkflowError(f"graph_list_sent_failed:{resp.status_code}")
-        messages = resp.json().get("value", [])
-        if not messages:
-            return None
-        detail = await http.get(
-            f"{GRAPH_BASE}/users/{mailbox}/messages/{messages[0]['id']}",
-            params={"$select": "body"},
-        )
-        if detail.status_code != 200:
-            return None
-        body = detail.json().get("body", {})
-        if body.get("contentType", "").lower() != "html":
-            return None
-        return snapshot_from_report_html(body.get("content", ""))
-
-
-@workflows.activity(
-    start_to_close_timeout=timedelta(minutes=5), retry_policy_max_attempts=2
-)
-async def send_report_email(subject: str, html_body: str) -> None:
-    import httpx
-
-    token = await _graph_token()
-    mailbox = _required_env("REPORT_MAILBOX")
-    recipient = _required_env("REPORT_RECIPIENT")
-    async with httpx.AsyncClient(
-        timeout=60, headers={"Authorization": f"Bearer {token}"}
-    ) as http:
-        resp = await http.post(
-            f"{GRAPH_BASE}/users/{mailbox}/sendMail",
-            json={
-                "message": {
-                    "subject": subject,
-                    "body": {"contentType": "HTML", "content": html_body},
-                    "toRecipients": [{"emailAddress": {"address": recipient}}],
-                }
-            },
-        )
-    if resp.status_code not in (202, 200):
-        raise workflows.WorkflowError(f"graph_send_failed:{resp.status_code}")
+    token = await graph_token()
+    mailbox = required_env("REPORT_MAILBOX")
+    resp = await graph_request(
+        "GET",
+        f"/users/{mailbox}/mailFolders/sentitems/messages",
+        token,
+        params={
+            "$filter": f"contains(subject, '{REPORT_SUBJECT_PREFIX}')",
+            "$orderby": "sentDateTime desc",
+            "$top": "1",
+            "$select": "id",
+        },
+    )
+    if resp.status_code != 200:
+        raise workflows.WorkflowError(f"graph_list_sent_failed:{resp.status_code}")
+    messages = resp.json().get("value", [])
+    if not messages:
+        return None
+    detail = await graph_request(
+        "GET",
+        f"/users/{mailbox}/messages/{messages[0]['id']}",
+        token,
+        params={"$select": "body"},
+    )
+    if detail.status_code != 200:
+        return None
+    body = detail.json().get("body", {})
+    if body.get("contentType", "").lower() != "html":
+        return None
+    return snapshot_from_report_html(body.get("content", ""))
 
 
 @workflows.workflow.define(name=WORKFLOW_NAME)
@@ -261,7 +201,7 @@ class AktuelleKurseNamFwWorkflow:
             report_html = render_report_html(
                 snapshot, prev, rows, snapshot.model_dump_json()
             )
-            await send_report_email(subject, report_html)
+            await send_mail(subject, report_html, required_env("REPORT_RECIPIENT"))
             email_sent = True
 
         return DailyReportOutput(
