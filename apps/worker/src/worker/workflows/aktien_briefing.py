@@ -88,17 +88,18 @@ class AktienBriefingNamFwWorkflow:
     async def run(self, inp: BriefingInput) -> BriefingOutput:
         quotes: list[Quote] = []
         for stock in STOCKS:
-            data = await finnhub_quote(stock.symbol)
+            data = await finnhub_quote(stock.symbol_candidates)
             quotes.append(
                 Quote(
                     name=stock.name,
                     isin=stock.isin,
                     symbol=stock.symbol,
                     quote_currency=stock.quote_currency,
-                    current=float(data["c"]),
-                    change=float(data.get("d") or 0.0),
-                    change_pct=float(data.get("dp") or 0.0),
-                    prev_close=float(data.get("pc") or 0.0),
+                    current=float(data["c"]) if data else 0.0,
+                    change=float(data.get("d") or 0.0) if data else 0.0,
+                    change_pct=float(data.get("dp") or 0.0) if data else 0.0,
+                    prev_close=float(data.get("pc") or 0.0) if data else 0.0,
+                    available=data is not None,
                 )
             )
 

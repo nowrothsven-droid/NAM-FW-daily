@@ -14,7 +14,8 @@ NEWS_RSS_URL = "https://www.finanznachrichten.de/rss-nachrichten-medien-dpa-afx"
 class Stock(BaseModel):
     name: str
     isin: str
-    symbol: str  # Finnhub ticker, e.g. MSFT, SU.PA, SMT.L
+    symbol: str  # primary Finnhub ticker, e.g. MSFT, SU.PA, SMT.L
+    symbol_candidates: list[str]  # tried in order until a quote is found
     quote_currency: str
     keywords: list[str]  # lowercase substrings matched against news titles
 
@@ -24,6 +25,7 @@ STOCKS: list[Stock] = [
         name="Novo Nordisk",
         isin="DK0062498333",
         symbol="NOVO",
+        symbol_candidates=["NOVO", "NOVO-B.CO", "NVO"],
         quote_currency="USD",
         keywords=["novo", "nordisk"],
     ),
@@ -31,6 +33,7 @@ STOCKS: list[Stock] = [
         name="Schneider Electric",
         isin="FR0000121972",
         symbol="SU.PA",
+        symbol_candidates=["SU.PA"],
         quote_currency="EUR",
         keywords=["schneider"],
     ),
@@ -38,6 +41,7 @@ STOCKS: list[Stock] = [
         name="Scottish Mortgage",
         isin="GB00BLDYK618",
         symbol="SMT.L",
+        symbol_candidates=["SMT.L"],
         quote_currency="GBX",
         keywords=["scottish mortgage", "smt"],
     ),
@@ -45,6 +49,7 @@ STOCKS: list[Stock] = [
         name="Alibaba",
         isin="KYG017191142",
         symbol="BABA",
+        symbol_candidates=["BABA"],
         quote_currency="USD",
         keywords=["alibaba"],
     ),
@@ -52,6 +57,7 @@ STOCKS: list[Stock] = [
         name="Alphabet",
         isin="US02079K3059",
         symbol="GOOGL",
+        symbol_candidates=["GOOGL", "GOOG"],
         quote_currency="USD",
         keywords=["alphabet", "google"],
     ),
@@ -59,6 +65,7 @@ STOCKS: list[Stock] = [
         name="Microsoft",
         isin="US5949181045",
         symbol="MSFT",
+        symbol_candidates=["MSFT"],
         quote_currency="USD",
         keywords=["microsoft"],
     ),
@@ -74,6 +81,7 @@ class Quote(BaseModel):
     change: float
     change_pct: float
     prev_close: float
+    available: bool = True
 
 
 class NewsItem(BaseModel):
@@ -122,10 +130,15 @@ def render_briefing_md(quotes: list[Quote], news: list[NewsItem], as_of: str) ->
         "|---|---|---|---|---|---|---|",
     ]
     for q in quotes:
-        lines.append(
-            f"| {q.name} | {q.isin} | {q.symbol} | {q.current:,.2f} {q.quote_currency} "
-            f"| {q.prev_close:,.2f} | {q.change:+,.2f} | {q.change_pct:+.2f} % |"
-        )
+        if q.available:
+            lines.append(
+                f"| {q.name} | {q.isin} | {q.symbol} | {q.current:,.2f} {q.quote_currency} "
+                f"| {q.prev_close:,.2f} | {q.change:+,.2f} | {q.change_pct:+.2f} % |"
+            )
+        else:
+            lines.append(
+                f"| {q.name} | {q.isin} | {q.symbol} | – kein Kurs – | – | – | – |"
+            )
     lines += ["", "## News"]
     if not news:
         lines.append("– keine passenden News gefunden –")
@@ -138,8 +151,13 @@ def render_briefing_html(quotes: list[Quote], news: list[NewsItem], as_of: str) 
     rows = "".join(
         "<tr>"
         f"<td>{html.escape(q.name)}</td><td>{html.escape(q.isin)}</td><td>{html.escape(q.symbol)}</td>"
-        f"<td>{q.current:,.2f} {html.escape(q.quote_currency)}</td><td>{q.prev_close:,.2f}</td>"
-        f"<td>{q.change:+,.2f}</td><td>{q.change_pct:+.2f} %</td></tr>"
+        + (
+            f"<td>{q.current:,.2f} {html.escape(q.quote_currency)}</td><td>{q.prev_close:,.2f}</td>"
+            f"<td>{q.change:+,.2f}</td><td>{q.change_pct:+.2f} %</td>"
+            if q.available
+            else "<td colspan='4'>kein Kurs verfügbar</td>"
+        )
+        + "</tr>"
         for q in quotes
     )
     news_items = (
