@@ -124,8 +124,8 @@ def match_news(
 def fallback_news(items: list[tuple[str, str, str]], count: int = 5) -> list[NewsItem]:
     """Latest general market headlines when no per-stock news matched."""
     return [
-        NewsItem(title=t, link=l, published=p, matched_stock="Markt")
-        for t, l, p in items[:count]
+        NewsItem(title=title, link=link, published=published, matched_stock="Markt")
+        for title, link, published in items[:count]
     ]
 
 
