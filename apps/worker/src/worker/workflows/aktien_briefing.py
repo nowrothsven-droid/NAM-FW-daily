@@ -63,10 +63,12 @@ async def finnhub_quote(symbol_candidates: list[str]) -> dict | None:
             resp = await http.get(
                 f"{FINNHUB_BASE}/quote", params={"symbol": symbol, "token": token}
             )
-            if resp.status_code != 200:
+            if resp.status_code in (401, 429):
                 raise workflows.WorkflowError(
                     f"finnhub_quote_failed:{symbol}:{resp.status_code}"
                 )
+            if resp.status_code != 200:
+                continue  # e.g. 403: exchange not covered by the plan, try next symbol
             data = resp.json()
             if data and data.get("c") not in (None, 0):
                 return data
