@@ -19,6 +19,7 @@ from worker.workflows.aktien_briefing_logic import (
     STOCKS,
     NewsItem,
     Quote,
+    fallback_news,
     match_news,
     parse_rss_items,
     render_briefing_html,
@@ -110,7 +111,8 @@ class AktienBriefingNamFwWorkflow:
                 )
             )
 
-        news = match_news(await fetch_market_news())
+        rss_items = await fetch_market_news()
+        news = match_news(rss_items) or fallback_news(rss_items)
         as_of = workflows.workflow.now().astimezone(UTC).strftime("%d.%m.%Y %H:%M UTC")
         briefing_md = render_briefing_md(quotes, news, as_of)
 

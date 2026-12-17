@@ -121,6 +121,14 @@ def match_news(
     return matched
 
 
+def fallback_news(items: list[tuple[str, str, str]], count: int = 5) -> list[NewsItem]:
+    """Latest general market headlines when no per-stock news matched."""
+    return [
+        NewsItem(title=t, link=l, published=p, matched_stock="Markt")
+        for t, l, p in items[:count]
+    ]
+
+
 def render_briefing_md(quotes: list[Quote], news: list[NewsItem], as_of: str) -> str:
     lines = [
         "# Aktien-Briefing NAM FW",
