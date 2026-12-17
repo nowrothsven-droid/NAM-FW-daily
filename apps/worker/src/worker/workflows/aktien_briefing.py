@@ -49,23 +49,28 @@ class BriefingOutput(BaseModel):
 @workflows.activity(
     start_to_close_timeout=timedelta(minutes=5), retry_policy_max_attempts=3
 )
-async def finnhub_quote(symbol: str) -> dict:
-    """Current quote for one ticker: c=current, d=change, dp=change %, pc=prev close."""
+async def finnhub_quote(symbol_candidates: list[str]) -> dict | None:
+    """Current quote for the first candidate ticker that returns one.
+
+    Response fields: c=current, d=change, dp=change %, pc=prev close.
+    Returns None when no candidate has a quote (e.g. symbol not covered).
+    """
     import httpx
 
     token = required_env("FINNHUB_API_KEY")
     async with httpx.AsyncClient(timeout=30) as http:
-        resp = await http.get(
-            f"{FINNHUB_BASE}/quote", params={"symbol": symbol, "token": token}
-        )
-    if resp.status_code != 200:
-        raise workflows.WorkflowError(
-            f"finnhub_quote_failed:{symbol}:{resp.status_code}"
-        )
-    data = resp.json()
-    if not data or data.get("c") in (None, 0):
-        raise workflows.WorkflowError(f"finnhub_no_quote:{symbol}", non_retryable=True)
-    return data
+        for symbol in symbol_candidates:
+            resp = await http.get(
+                f"{FINNHUB_BASE}/quote", params={"symbol": symbol, "token": token}
+            )
+            if resp.status_code != 200:
+                raise workflows.WorkflowError(
+                    f"finnhub_quote_failed:{symbol}:{resp.status_code}"
+                )
+            data = resp.json()
+            if data and data.get("c") not in (None, 0):
+                return data
+    return None
 
 
 @workflows.activity(
